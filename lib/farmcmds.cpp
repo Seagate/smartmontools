@@ -19,7 +19,10 @@
 #include <smartmon/knowndrives.h>
 #include <smartmon/scsicmds.h>
 
+#include <errno.h>
+
 namespace smartmon {
+SMARTMON_BEGIN_VERSION_NAMESPACE
 
 constexpr uint32_t SEAGATE_IEEEOUI = 0x000C50;
 /////////////////////////////////////////////////////////////////////////////////////////
@@ -345,4 +348,5 @@ bool scsiReadFarmLog(scsi_device* device, scsiFarmLog& farmLog) {
   return true;
 }
 
+SMARTMON_END_VERSION_NAMESPACE
 } // namespace smartmon

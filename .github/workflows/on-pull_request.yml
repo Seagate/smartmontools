@@ -1,0 +1,17 @@
+name: Build on every pull request
+
+on:
+  pull_request:
+    branches:
+      - main
+      - test/build
+
+  workflow_dispatch:
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+    with:
+      builds: >-
+        ubuntu-x86_64-static ubuntu-i686-static
+        darwin freebsd windows cygwin

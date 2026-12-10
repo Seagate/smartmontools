@@ -23,6 +23,7 @@
 #include <errno.h>
 
 namespace smartmon {
+SMARTMON_BEGIN_VERSION_NAMESPACE
 
 // Return true if '-T permissive' is specified.
 static bool is_permissive()
@@ -34,7 +35,7 @@ static bool is_permissive()
 }
 
 // SNT (SCSI NVMe Translation) namespace and prefix
-namespace snt {
+namespace {
 
 /////////////////////////////////////////////////////////////////////////////
 // nvme_or_sat_device: Common base class for NVMe/SATA -> USB bridges
@@ -72,7 +73,7 @@ smart_device * nvme_or_sat_device::autodetect_open()
   std::unique_ptr<ata_device> satdev{};
   if (m_maybe_sat == 1) {
     // Try SAT first
-    satdev.reset(smi()->get_sat_device("sat", scsidev));
+    satdev.reset(get_smart_interface().get_sat_device("sat", scsidev));
     release(scsidev); // 'scsidev' is now owned by 'satdev'
     // TODO: Preserve id for next ata_read_identity() call
     ata_identify_device id{};
@@ -90,7 +91,7 @@ smart_device * nvme_or_sat_device::autodetect_open()
     nvme_id_ctrl id_ctrl{};
     if (!(nvme_read_id_ctrl(this, id_ctrl) && nonempty(id_ctrl.mn, sizeof(id_ctrl.mn)))) {
       // NVMe Identify Controller failed or is incomplete
-      satdev.reset(smi()->get_sat_device("sat", scsidev));
+      satdev.reset(get_smart_interface().get_sat_device("sat", scsidev));
       release(scsidev); // 'scsidev' is now owned by 'satdev'
     }
   }
@@ -482,9 +483,7 @@ bool sntrealtek_device::nvme_pass_through(const nvme_cmd_in & in, nvme_cmd_out &
 }
 
 
-} // namespace snt
-
-using namespace snt;
+} // namespace
 
 nvme_device * smart_interface::get_snt_device(const char * type, scsi_device * scsidev)
 {
@@ -504,7 +503,7 @@ nvme_device * smart_interface::get_snt_device(const char * type, scsi_device * s
   }
 
   // Take temporary ownership of 'scsidev' to delete it on error
-  scsi_device_auto_ptr scsidev_holder(scsidev);
+  std::unique_ptr<scsi_device> scsidev_holder{ scsidev };
   nvme_device * sntdev = nullptr;
 
   if (!strcmp(snt_type, "sntasmedia")) {
@@ -535,4 +534,5 @@ nvme_device * smart_interface::get_snt_device(const char * type, scsi_device * s
   return sntdev;
 }
 
+SMARTMON_END_VERSION_NAMESPACE
 } // namespace smartmon

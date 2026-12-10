@@ -37,6 +37,7 @@
 #include <smartmon/dev_interface.h>
 
 namespace smartmon {
+SMARTMON_BEGIN_VERSION_NAMESPACE
 
 #define ARGUSED(x) ((void)(x))
 
@@ -66,7 +67,7 @@ static struct {
 
 /////////////////////////////////////////////////////////////////////////////
 
-namespace os_darwin { // No need to publish anything, name provided for Doxygen
+namespace {
 
 /////////////////////////////////////////////////////////////////////////////
 /// Implement shared open/close routines with old functions.
@@ -589,6 +590,16 @@ bool darwin_nvme_device::nvme_pass_through(const nvme_cmd_in & in, nvme_cmd_out 
       break;
     case nvme_admin_get_log_page:
       err = smartIfNVMe->GetLogPage(ifp, in.buffer, page, in.size / 4 - 1);
+      // SCSI NVMe translation may support only the dedicated health read.
+      if (err == kIOReturnBadArgument && smartIfNVMe->SMARTReadData && in.buffer
+          && in.size == sizeof(nvme_smart_log)
+          && in.cdw10 == (0x02U | ((in.size / 4 - 1) << 16))
+          && !in.cdw11 && !in.cdw12 && !in.cdw13 && !in.cdw14 && !in.cdw15
+          && (!in.nsid || in.nsid == nvme_broadcast_nsid)
+          && IOObjectConformsTo(devices[fd].ioob, "IOBlockStorageServices")) {
+        if (smartIfNVMe->SMARTReadData(ifp, static_cast<nvme_smart_log *>(in.buffer)) == kIOReturnSuccess)
+          err = kIOReturnSuccess;
+      }
       if (err)
         return set_err(ENOSYS, "GetLogPage failed: system=0x%x, sub=0x%x, code=%d",
           err_get_system(err), err_get_sub(err), err_get_code(err));
@@ -755,16 +766,17 @@ bool darwin_smart_interface::scan_smart_devices(smart_device_list & devlist,
   return true;
 }
 
-} // namespace os_darwin
+} // namespace
 
 
 /////////////////////////////////////////////////////////////////////////////
-/// Initialize platform interface and register with smi()
+/// Initialize and register platform interface
 
-void smart_interface::init()
+smart_interface & smart_interface::init()
 {
-  static os_darwin::darwin_smart_interface the_interface;
-  smart_interface::set(&the_interface);
+  static darwin_smart_interface the_interface;
+  return smart_interface::set(the_interface);
 }
 
+SMARTMON_END_VERSION_NAMESPACE
 } // namespace smartmon

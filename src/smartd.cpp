@@ -1827,7 +1827,8 @@ static bool write_pid_file()
 // Prints header identifying version of code and home
 static void PrintHead()
 {
-  PrintOut(LOG_INFO, "%s\n", format_version_info("smartd").c_str());
+  PrintOut(LOG_INFO, "%s\n", format_version_info("smartd",
+    smart_interface::get().get_os_version_str()).c_str());
 }
 
 // prints help info for configuration file Directives
@@ -1874,7 +1875,7 @@ static void Directives()
            "Use ID = 0 to turn off -C and/or -U Directives\n"
            "Example: /dev/sda -a\n",
            configfile,
-           smi()->get_valid_dev_types_str().c_str(),
+           smart_interface::get().get_valid_dev_types_str().c_str(),
            get_valid_firmwarebug_args());
 }
 
@@ -2799,7 +2800,7 @@ static int SCSIDeviceScan(dev_config & cfg, dev_state & state, scsi_device * scs
 
   char si_str[64];
   struct scsi_readcap_resp srr;
-  uint64_t capacity = scsiGetSize(scsidev, scsidev->use_rcap16(), &srr);
+  uint64_t capacity = scsiGetSize(scsidev, false /* avoid_rcap16 */, &srr);
 
   if (capacity)
     format_capacity(si_str, sizeof(si_str), capacity, ".");
@@ -3007,7 +3008,7 @@ static bool check_nvme_error_log(const dev_config & cfg, dev_state & state, nvme
   unsigned want_entries = 64;
   if (want_entries > cfg.nvme_err_log_max_entries)
     want_entries = cfg.nvme_err_log_max_entries;
-  raw_buffer error_log_buf(want_entries * sizeof(nvme_error_log_page));
+  std::vector<uint8_t> error_log_buf(want_entries * sizeof(nvme_error_log_page));
   nvme_error_log_page * error_log =
     reinterpret_cast<nvme_error_log_page *>(error_log_buf.data());
   unsigned read_entries = nvme_read_error_log(nvmedev, error_log, want_entries, false /*!lpo_sup*/);
@@ -4610,9 +4611,9 @@ static void init_disable_standby_check(const dev_config_vector & configs)
   // Check for support of disable auto standby
   // Reenable standby if smartd.conf was reread
   if (sts1 || sts2 || standby_disable_state == 3) {
-   if (!smi()->disable_system_auto_standby(false)) {
+   if (!smart_interface::get().disable_system_auto_standby(false)) {
       if (standby_disable_state == 3)
-        PrintOut(LOG_CRIT, "System auto standby enable failed: %s\n", smi()->get_errmsg());
+        PrintOut(LOG_CRIT, "System auto standby enable failed: %s\n", smart_interface::get().get_errmsg());
       if (sts1 || sts2) {
         PrintOut(LOG_INFO, "Disable auto standby not supported, ignoring ',ns' from %s%s%s\n",
           (sts1 ? "-l offlinests,ns" : ""), (sts1 && sts2 ? " and " : ""), (sts2 ? "-l selfteststs,ns" : ""));
@@ -4647,18 +4648,18 @@ static void do_disable_standby_check(const dev_config_vector & configs, const de
   // Disable/enable auto standby and log state changes
   if (!running) {
     if (standby_disable_state != 1) {
-      if (!smi()->disable_system_auto_standby(false))
+      if (!smart_interface::get().disable_system_auto_standby(false))
         PrintOut(LOG_CRIT, "Self-test(s) completed, system auto standby enable failed: %s\n",
-                 smi()->get_errmsg());
+                 smart_interface::get().get_errmsg());
       else
         PrintOut(LOG_INFO, "Self-test(s) completed, system auto standby enabled\n");
       standby_disable_state = 1;
     }
   }
-  else if (!smi()->disable_system_auto_standby(true)) {
+  else if (!smart_interface::get().disable_system_auto_standby(true)) {
     if (standby_disable_state != 2) {
       PrintOut(LOG_INFO, "Self-test(s) in progress, system auto standby disable rejected: %s\n",
-               smi()->get_errmsg());
+               smart_interface::get().get_errmsg());
       standby_disable_state = 2;
     }
   }
@@ -4848,7 +4849,7 @@ static void printoutvaliddirectiveargs(int priority, char d)
     PrintOut(priority, "valid_regular_expression");
     break;
   case 'd':
-    PrintOut(priority, "%s", smi()->get_valid_dev_types_str().c_str());
+    PrintOut(priority, "%s", smart_interface::get().get_valid_dev_types_str().c_str());
     break;
   case 'T':
     PrintOut(priority, "normal, permissive");
@@ -6006,7 +6007,8 @@ static int parse_options(int argc, char **argv)
     case 'V':
       // print version and CVS info
       debugmode = 1;
-      PrintOut(LOG_INFO, "%s", format_version_info("smartd", 3 /*full*/).c_str());
+      PrintOut(LOG_INFO, "%s", format_version_info("smartd",
+        smart_interface::get().get_os_version_str().c_str(), 3 /*full*/).c_str());
       return 0;
 #ifdef HAVE_LIBCAP_NG
     case 'C':
@@ -6130,7 +6132,8 @@ static int parse_options(int argc, char **argv)
     return EXIT_BADCMD;
 
   // print header, don't write Copyright line to syslog
-  PrintOut(LOG_INFO, "%s\n", format_version_info("smartd", (debugmode ? 2 : 1)).c_str());
+  PrintOut(LOG_INFO, "%s\n", format_version_info("smartd",
+    smart_interface::get().get_os_version_str(), (debugmode ? 2 : 1)).c_str());
 
   // No error, continue in main_worker()
   return -1;
@@ -6145,8 +6148,8 @@ static int MakeConfigEntries(const dev_config & base_cfg,
 {
   // make list of devices
   smart_device_list devlist;
-  if (!smi()->scan_smart_devices(devlist, types)) {
-    PrintOut(LOG_CRIT, "DEVICESCAN failed: %s\n", smi()->get_errmsg());
+  if (!smart_interface::get().scan_smart_devices(devlist, types)) {
+    PrintOut(LOG_CRIT, "DEVICESCAN failed: %s\n", smart_interface::get().get_errmsg());
     return 0;
   }
   
@@ -6228,13 +6231,13 @@ static int ReadOrMakeConfigEntries(dev_config_vector & conf_entries, smart_devic
 }
 
 // Register one device, return false on error
-static bool register_device(dev_config & cfg, dev_state & state, smart_device_auto_ptr & dev,
-                            const dev_config_vector * prev_cfgs)
+static bool register_device(dev_config & cfg, dev_state & state,
+  std::unique_ptr<smart_device> & dev, const dev_config_vector * prev_cfgs)
 {
   bool scanning;
   if (!dev) {
     // Get device of appropriate type
-    dev = smi()->get_smart_device(cfg.name.c_str(), cfg.dev_type.c_str());
+    dev.reset(smart_interface::get().get_smart_device(cfg.name.c_str(), cfg.dev_type.c_str()));
     if (!dev) {
       if (cfg.dev_type.empty())
         PrintOut(LOG_INFO, "Device: %s, unable to autodetect device type\n", cfg.name.c_str());
@@ -6253,7 +6256,7 @@ static bool register_device(dev_config & cfg, dev_state & state, smart_device_au
   smart_device::device_info oldinfo = dev->get_info();
 
   // Open with autodetect support, may return 'better' device
-  dev.replace( dev->autodetect_open() );
+  smart_device::autodetect_open(dev);
 
   // Report if type has changed
   if (oldinfo.dev_type != dev->get_dev_type())
@@ -6330,7 +6333,8 @@ static bool register_devices(const dev_config_vector & conf_entries, smart_devic
     dev_config cfg = conf_entries[i];
 
     // Get unique device "name [type]" (with symlinks resolved) for duplicate detection
-    std::string unique_name = smi()->get_unique_dev_name(cfg.dev_name.c_str(), cfg.dev_type.c_str());
+    std::string unique_name =
+      smart_interface::get().get_unique_dev_name(cfg.dev_name.c_str(), cfg.dev_type.c_str());
     if (debugmode && unique_name != cfg.dev_name) {
       lib_printf("Device: %s%s%s%s, unique name: %s\n", cfg.name.c_str(),
                  (!cfg.dev_type.empty() ? " [" : ""), cfg.dev_type.c_str(),
@@ -6346,12 +6350,12 @@ static bool register_devices(const dev_config_vector & conf_entries, smart_devic
       continue;
     }
 
-    smart_device_auto_ptr dev;
+    std::unique_ptr<smart_device> dev{};
 
     // Device may already be detected during devicescan
     bool scanning = false;
     if (i < scanned_devs.size()) {
-      dev = scanned_devs.release(i);
+      dev.reset(scanned_devs.release(i));
       if (dev) {
         // Check for a preceding non-DEVICESCAN entry for the same device
         prev_unique_names_map::iterator ui = prev_unique_names.find(unique_name);
@@ -6421,8 +6425,6 @@ static int main_worker(int argc, char **argv)
 
   // Initialize interface
   smart_interface::init();
-  if (!smi())
-    return 1;
 
   // Check whether systemd notify is supported and enabled
   notify_init();

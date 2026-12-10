@@ -26,12 +26,13 @@
 #include "netbsd_nvme_ioctl.h" // NVME_PASSTHROUGH_CMD, nvme_completion_is_error
 
 namespace smartmon {
+SMARTMON_BEGIN_VERSION_NAMESPACE
 
 #define ARGUSED(x) ((void)(x))
 
 /////////////////////////////////////////////////////////////////////////////
 
-namespace os_netbsd { // No need to publish anything, name provided for Doxygen
+namespace {
 
 static const char *net_dev_prefix = "/dev/";
 static const char *net_dev_raw_prefix = "/dev/r";
@@ -74,7 +75,7 @@ private:
 netbsd_smart_device::~netbsd_smart_device()
 {
   if (m_fd >= 0)
-    os_netbsd::netbsd_smart_device::close();
+    netbsd_smart_device::close();
 }
 
 bool netbsd_smart_device::is_open() const
@@ -466,7 +467,7 @@ smart_device * netbsd_scsi_device::autodetect_open()
 
   // SAT or USB, skip MFI controllers because of bugs
   {
-    smart_device * newdev = smi()->autodetect_sat_device(this, req_buff, len);
+    smart_device * newdev = get_smart_interface().autodetect_sat_device(this, req_buff, len);
     if (newdev) {
       // NOTE: 'this' is now owned by '*newdev'
       return newdev;
@@ -805,17 +806,18 @@ std::string netbsd_smart_interface::get_valid_custom_dev_types_str()
   return "";
 }
 
-} // namespace os_netbsd
+} // namespace
 
 /////////////////////////////////////////////////////////////////////////////
-/// Initialize platform interface and register with smi()
+/// Initialize and register platform interface
 
-void smart_interface::init()
+smart_interface & smart_interface::init()
 {
-  static os_netbsd::netbsd_smart_interface the_interface;
-  smart_interface::set(&the_interface);
+  static netbsd_smart_interface the_interface;
+  return smart_interface::set(the_interface);
 }
 
+SMARTMON_END_VERSION_NAMESPACE
 } // namespace smartmon
 
 /* vim: set ts=2 sw=2 et ff=unix : */

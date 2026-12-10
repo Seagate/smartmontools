@@ -23,6 +23,7 @@
 #include <stdexcept>
 
 namespace smartmon {
+SMARTMON_BEGIN_VERSION_NAMESPACE
 
 /////////////////////////////////////////////////////////////////////////////
 // smart_device
@@ -72,7 +73,7 @@ bool smart_device::set_err(int no, const char * msg, ...)
 
 bool smart_device::set_err(int no)
 {
-  return smi()->set_err_var(&m_err, no);
+  return get_smart_interface().set_err_var(&m_err, no);
 }
 
 smart_device * smart_device::autodetect_open()
@@ -187,7 +188,7 @@ bool ata_device::ata_cmd_is_supported(const ata_cmd_in & in,
   else {
     if (!in.buffer)
       return set_err(EINVAL, "Buffer not set for DATA IN/OUT command");
-    unsigned count = (in.in_regs.prev.sector_count<<16)|in.in_regs.sector_count;
+    unsigned count = in.in_regs.sector_count_16;
     // TODO: Add check for sector count == 0
     if (count * 512 != in.size)
       return set_err(EINVAL, "Sector count %u does not match buffer size %u", count, in.size);
@@ -329,9 +330,6 @@ void tunnelled_device_base::attach_base(smart_device * dev)
 
 /////////////////////////////////////////////////////////////////////////////
 // smart_interface
-
-// Pointer to (usually singleton) interface object returned by ::smi()
-smart_interface * smart_interface::s_instance;
 
 std::string smart_interface::get_os_version_str()
 {
@@ -485,7 +483,7 @@ smart_device * smart_interface::get_smart_device(const char * name, const char *
     // Recurse to allocate base device, default is standard SCSI
     if (!*basetype)
       basetype = "scsi";
-    smart_device_auto_ptr basedev( get_smart_device(name, basetype) );
+    std::unique_ptr<smart_device> basedev{ get_smart_device(name, basetype) };
     if (!basedev)
       return set_err_np(EINVAL, "Type '%s+...': %s", sattype.c_str(), get_errmsg());
     // Result must be SCSI
@@ -496,7 +494,7 @@ smart_device * smart_interface::get_smart_device(const char * name, const char *
   }
 
   else if (str_starts_with(type, "snt") || str_starts_with(type, "sat/snt")) {
-    smart_device_auto_ptr basedev( get_smart_device(name, "scsi") );
+    std::unique_ptr<smart_device> basedev{ get_smart_device(name, "scsi") };
     if (!basedev)
       return set_err_np(EINVAL, "Type '%s': %s", type, get_errmsg());
 
@@ -511,7 +509,7 @@ smart_device * smart_interface::get_smart_device(const char * name, const char *
     // Recurse to allocate base device, default is standard SCSI
     if (!*basetype)
       basetype = "scsi";
-    smart_device_auto_ptr basedev( get_smart_device(name, basetype) );
+    std::unique_ptr<smart_device> basedev{ get_smart_device(name, basetype) };
     if (!basedev)
       return set_err_np(EINVAL, "Type '%s+...': %s", jmbtype.c_str(), get_errmsg());
     // Attach JMB39x tunnel
@@ -526,7 +524,7 @@ smart_device * smart_interface::get_smart_device(const char * name, const char *
     // Recurse to allocate base device, default is standard ATA
     if (!*basetype)
       basetype = "ata";
-    smart_device_auto_ptr basedev( get_smart_device(name, basetype) );
+    std::unique_ptr<smart_device> basedev{ get_smart_device(name, basetype) };
     if (!basedev)
       return set_err_np(EINVAL, "Type '%s': %s", type, get_errmsg());
     // Result must be ATA
@@ -591,4 +589,58 @@ smart_device * smart_interface::get_scsi_passthrough_device(const char * type, s
   return get_sat_device(type, scsidev);
 }
 
+namespace {
+
+// Default implementation which always fails
+class default_interface : public smart_interface
+{
+public:
+  virtual smart_device * get_smart_device(const char * name, const char * type) override;
+  virtual bool scan_smart_devices(smart_device_list & devlist, const char * type,
+      const char * pattern = 0) override;
+protected:
+  virtual ata_device * get_ata_device(const char * name, const char * type) override;
+  virtual scsi_device * get_scsi_device(const char * name, const char * type) override;
+  virtual smart_device * autodetect_smart_device(const char * name) override;
+private:
+  void report_failure();
+};
+
+smart_device * default_interface::get_smart_device(const char * /*name*/, const char * /*type*/)
+{
+  report_failure(); return nullptr;
+}
+
+bool default_interface::scan_smart_devices(smart_device_list & /*devlist*/, const char * /*type*/,
+    const char * /*pattern = 0*/)
+{
+  report_failure(); return false;
+}
+
+ata_device * default_interface::get_ata_device(const char * /*name*/, const char * /*type*/)
+{
+  report_failure(); return nullptr;
+}
+
+scsi_device * default_interface::get_scsi_device(const char * /*name*/, const char * /*type*/)
+{
+  report_failure(); return nullptr;
+}
+smart_device * default_interface::autodetect_smart_device(const char * /*name*/)
+{
+  report_failure(); return nullptr;
+}
+
+void default_interface::report_failure()
+{
+  set_err(ENOSYS, "smartmon::smart_interface::init(): not called");
+}
+
+static default_interface the_default_interface;
+
+} // namespace
+
+smart_interface * smart_interface::s_instance = &the_default_interface;
+
+SMARTMON_END_VERSION_NAMESPACE
 } // namespace smartmon

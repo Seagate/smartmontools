@@ -27,6 +27,7 @@
 #include <string>
 
 namespace smartmon {
+SMARTMON_BEGIN_VERSION_NAMESPACE
 
 /// Class to register an application specific lib_vprintf() function.
 class lib_global_hook
@@ -63,7 +64,14 @@ extern unsigned char failuretest_permissive;
 
 // Make version information string
 // lines: 1: version only, 2: version+copyright, >=3: full information
-std::string format_version_info(const char * prog_name, int lines = 2);
+std::string format_version_info(const char * prog_name, const char * os_version = nullptr,
+  int lines = 2);
+
+// Variant for os_version as std::string
+inline std::string format_version_info(const char * prog_name, const std::string & os_version,
+  int lines = 2)
+  { return format_version_info(prog_name, os_version.c_str(), lines); }
+
 
 // return (v)sprintf() formatted std::string
 std::string strprintf(const char * fmt, ...)
@@ -199,34 +207,6 @@ void realloc_malloced_ptr(unique_malloced_ptr<T[]> & ptr, size_t size)
   if (!realloc_malloced_ptr_nothrow(ptr, size))
     throw std::bad_alloc();
 }
-
-// Wrapper class for a raw data buffer
-class raw_buffer
-{
-public:
-  explicit raw_buffer(unsigned sz, unsigned char val = 0)
-    : m_data(new unsigned char[sz]),
-      m_size(sz)
-    { memset(m_data, val, m_size); }
-
-  ~raw_buffer()
-    { delete [] m_data; }
-
-  unsigned size() const
-    { return m_size; }
-
-  unsigned char * data()
-    { return m_data; }
-  const unsigned char * data() const
-    { return m_data; }
-
-private:
-  unsigned char * m_data;
-  unsigned m_size;
-
-  raw_buffer(const raw_buffer &);
-  void operator=(const raw_buffer &);
-};
 
 /// Wrapper class for FILE *.
 class stdio_file
@@ -385,6 +365,7 @@ long long get_timer_usec();
 std::string get_exe_dir();
 #endif
 
+SMARTMON_END_VERSION_NAMESPACE
 } // namespace smartmon
 
 #endif // SMARTMON_UTILITY_H

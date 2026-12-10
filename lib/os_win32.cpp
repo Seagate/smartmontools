@@ -366,8 +366,9 @@ SMARTMON_ASSERT_SIZEOF(SCSI_REQUEST_BLOCK, SELECT_WIN_32_64(64, 88));
 /////////////////////////////////////////////////////////////////////////////
 
 namespace smartmon {
+SMARTMON_BEGIN_VERSION_NAMESPACE
 
-namespace os_win32 { // no need to publish anything, name provided for Doxygen
+namespace {
 
 #ifdef _MSC_VER
 #pragma warning(disable:4250)
@@ -1213,8 +1214,7 @@ static bool get_serial_from_wmi(int drive, ata_identify_device * id)
 
 // Get USB ID for a physical or logical drive number
 static bool get_usb_id(int phydrive, int logdrive,
-                       unsigned short & vendor_id,
-                       unsigned short & product_id)
+  unsigned short & vendor_id, unsigned short & product_id, unsigned short & version)
 {
   bool debug = (scsi_debugmode > 1);
 
@@ -1267,8 +1267,10 @@ static bool get_usb_id(int phydrive, int logdrive,
   if (!ws.query(we, "SELECT Antecedent,Dependent FROM Win32_USBControllerDevice"))
     return false;
 
+  bool usb_found = false, prev_usb_found = false;
   unsigned short usb_venid = 0, prev_usb_venid = 0;
   unsigned short usb_proid = 0, prev_usb_proid = 0;
+  unsigned short usb_rev = 0, prev_usb_rev = 0;
   std::string prev_usb_ant;
   std::string prev_ant, ant, dep;
 
@@ -1295,14 +1297,46 @@ static bool get_usb_id(int phydrive, int logdrive,
 
     if (str_starts_with(devid, "USB\\\\VID_")) {
       // USB bridge entry, save CONTROLLER, ID
+      prev_usb_found = false;
       int nc = -1;
       if (!(sscanf(devid.c_str(), "USB\\\\VID_%4hx&PID_%4hx%n",
             &prev_usb_venid, &prev_usb_proid, &nc) == 2 && nc == 9+4+5+4)) {
-        prev_usb_venid = prev_usb_proid = 0;
+        if (debug)
+          lib_printf("  +-> \"%s\" (Error: No USB ID)\n", devid.c_str());
+        continue;
       }
+
+      // Get HardwareID
+      wbem_object wo2;
+      if (!ws.query1(wo2, "SELECT HardwareID FROM Win32_PnPEntity WHERE DeviceID=\"%s\"", devid.c_str())) {
+        if (debug)
+          lib_printf("  +-> \"%s\" (Error: No HardwareID)\n", devid.c_str());
+        continue;
+      }
+
+      // Search REVision (bcdDevice) in HardwareID
+      bool rev_found = false;
+      for (auto const & s : wo2.get_multi_str("HardwareID")) {
+        unsigned short vid = 0, pid = 0; nc = -1;
+        if (debug)
+          lib_printf("  .   \"%s\" -> \"%s\"\n", devid.c_str(), s.c_str());
+        if (!(   sscanf(s.c_str(), "USB\\VID_%4hx&PID_%4hx&REV_%4hx%n", &vid, &pid, &prev_usb_rev, &nc) == 3
+              && nc == 8+4+5+4+5+4 && vid == prev_usb_venid && pid == prev_usb_proid                        ))
+          continue;
+        rev_found = true;
+        break;
+      }
+      if (!rev_found) {
+        if (debug)
+          lib_printf("  +-> \"%s\" (Error: No REV)\n", devid.c_str());
+        continue;
+      }
+
+      prev_usb_found = true;
       prev_usb_ant = ant;
       if (debug)
-        lib_printf("  +-> \"%s\" [0x%04x:0x%04x]\n", devid.c_str(), prev_usb_venid, prev_usb_proid);
+        lib_printf("  +-> \"%s\" [0x%04x:0x%04x (0x%03x)]\n", devid.c_str(),
+          prev_usb_venid, prev_usb_proid, prev_usb_rev);
     }
     else if (str_starts_with(devid, "USBSTOR\\\\") || str_starts_with(devid, "SCSI\\\\")) {
       // USBSTORage or SCSI device found
@@ -1323,16 +1357,16 @@ static bool get_usb_id(int phydrive, int logdrive,
       }
 
       // Fail if previous USB bridge is associated to other controller or ID is unknown
-      if (!(ant == prev_usb_ant && prev_usb_venid)) {
+      if (!(ant == prev_usb_ant && prev_usb_found)) {
         if (debug)
           lib_printf("  +---> \"%s\" (Error: No USB bridge found)\n", name2.c_str());
         return false;
       }
 
       // Handle multiple devices with same name
-      if (usb_venid) {
-        // Fail if multiple devices with same name have different USB bridge types
-        if (!(usb_venid == prev_usb_venid && usb_proid == prev_usb_proid)) {
+      if (usb_found) {
+        // Fail if multiple devices with same name have different controllers
+        if (!(usb_venid == prev_usb_venid && usb_proid == prev_usb_proid && usb_rev == prev_usb_rev)) {
           if (debug)
             lib_printf("  +---> \"%s\" (Error: More than one USB ID found)\n", name2.c_str());
           return false;
@@ -1340,10 +1374,13 @@ static bool get_usb_id(int phydrive, int logdrive,
       }
 
       // Found
+      usb_found = true;
       usb_venid = prev_usb_venid;
       usb_proid = prev_usb_proid;
+      usb_rev = prev_usb_rev;
       if (debug)
-        lib_printf("  +===> \"%s\" [0x%04x:0x%04x]\n", name2.c_str(), usb_venid, usb_proid);
+        lib_printf("  +===> \"%s\" [0x%04x:0x%04x (0x%03x)]\n", name2.c_str(),
+          usb_venid, usb_proid, usb_rev);
 
       // Continue to check for duplicate names ...
     }
@@ -1353,12 +1390,12 @@ static bool get_usb_id(int phydrive, int logdrive,
     }
   }
 
-  if (!usb_venid)
+  if (!usb_found)
     return false;
 
   vendor_id = usb_venid;
   product_id = usb_proid;
-
+  version = usb_rev;
   return true;
 }
 
@@ -2278,7 +2315,7 @@ bool csmi_ata_device::ata_pass_through(const ata_cmd_in & in, ata_cmd_out & out)
     return false;
 
   // Create buffer with appropriate size
-  raw_buffer pthru_raw_buf(sizeof(CSMI_SAS_STP_PASSTHRU_BUFFER) + in.size);
+  std::vector<uint8_t> pthru_raw_buf(sizeof(CSMI_SAS_STP_PASSTHRU_BUFFER) + in.size);
   CSMI_SAS_STP_PASSTHRU_BUFFER * pthru_buf = (CSMI_SAS_STP_PASSTHRU_BUFFER *)pthru_raw_buf.data();
 
   // Set addresses from Phy info
@@ -3339,7 +3376,9 @@ smart_device * win_areca_ata_device::autodetect_open()
   }
 
   // SAS device
-  smart_device_auto_ptr newdev(new win_areca_scsi_device(smi(), get_dev_name(), get_disknum(), get_encnum()));
+  std::unique_ptr<smart_device> newdev{
+    new win_areca_scsi_device(&get_smart_interface(), get_dev_name(), get_disknum(), get_encnum())
+  };
   close();
   delete this;
   newdev->open(); // TODO: Can possibly pass open fd
@@ -3494,14 +3533,14 @@ bool win_aacraid_device::scsi_pass_through(struct scsi_cmnd_io *iop)
   // Create buffer with appropriate size
   constexpr unsigned scsiRequestBlockSize = sizeof(SCSI_REQUEST_BLOCK);
   constexpr unsigned dataOffset = (sizeof(SRB_IO_CONTROL) + scsiRequestBlockSize + 7) & 0xfffffff8;
-  raw_buffer pthru_raw_buf(dataOffset + iop->dxfer_len + 8); // 32|64-bit: 96|120 + ...
+  std::vector<char> pthru_raw_buf(dataOffset + iop->dxfer_len + 8); // 32|64-bit: 96|120 + ...
 
-  char * ioBuffer = reinterpret_cast<char *>(pthru_raw_buf.data());
+  char * ioBuffer = pthru_raw_buf.data();
   SRB_IO_CONTROL * pSrbIO = (SRB_IO_CONTROL *) ioBuffer;
   SCSI_REQUEST_BLOCK * pScsiIO = (SCSI_REQUEST_BLOCK *) (ioBuffer + sizeof(SRB_IO_CONTROL));
   char *pRequestSenseIO = (char *) (ioBuffer + sizeof(SRB_IO_CONTROL) + scsiRequestBlockSize);
   char *pDataIO = (char *) (ioBuffer + dataOffset);
-  memset(pScsiIO, 0, scsiRequestBlockSize);
+  *pScsiIO = {};
   pScsiIO->Length    = (USHORT) scsiRequestBlockSize;
   pScsiIO->Function  = SRB_FUNCTION_EXECUTE_SCSI;
   pScsiIO->PathId    = 0;
@@ -3742,7 +3781,7 @@ bool win_nvme_device::open()
 bool win_nvme_device::nvme_pass_through(const nvme_cmd_in & in, nvme_cmd_out & out)
 {
   // Create buffer with appropriate size
-  raw_buffer pthru_raw_buf(offsetof(NVME_PASS_THROUGH_IOCTL, DataBuffer) + in.size);
+  std::vector<uint8_t> pthru_raw_buf(offsetof(NVME_PASS_THROUGH_IOCTL, DataBuffer) + in.size);
   NVME_PASS_THROUGH_IOCTL * pthru =
     reinterpret_cast<NVME_PASS_THROUGH_IOCTL *>(pthru_raw_buf.data());
 
@@ -3908,7 +3947,7 @@ struct STORAGE_PROTOCOL_SPECIFIC_QUERY_WITH_BUFFER
 bool win10_nvme_device::nvme_storage_query_property(const nvme_cmd_in & in, nvme_cmd_out & out)
 {
   // Create buffer with appropriate size
-  raw_buffer spsq_raw_buf(offsetof(STORAGE_PROTOCOL_SPECIFIC_QUERY_WITH_BUFFER, DataBuffer) + in.size);
+  std::vector<uint8_t> spsq_raw_buf(offsetof(STORAGE_PROTOCOL_SPECIFIC_QUERY_WITH_BUFFER, DataBuffer) + in.size);
   STORAGE_PROTOCOL_SPECIFIC_QUERY_WITH_BUFFER * spsq =
     reinterpret_cast<STORAGE_PROTOCOL_SPECIFIC_QUERY_WITH_BUFFER *>(spsq_raw_buf.data());
 
@@ -4546,14 +4585,12 @@ smart_device * win_smart_interface::get_usb_device(const char * name,
   int phydrive, int logdrive /* = -1 */)
 {
   // Get USB bridge ID
-  unsigned short vendor_id = 0, product_id = 0;
-  if (!get_usb_id(phydrive, logdrive, vendor_id, product_id)) {
-    set_err(EINVAL, "Unable to read USB device ID");
-    return 0;
-  }
+  unsigned short vendor_id = 0, product_id = 0, version = 0;
+  if (!get_usb_id(phydrive, logdrive, vendor_id, product_id, version))
+    return set_err_np(EINVAL, "Unable to read USB device ID");
 
   // Get type name for this ID
-  const char * usbtype = get_usb_dev_type_by_id(vendor_id, product_id);
+  const char * usbtype = get_usb_dev_type_by_id(vendor_id, product_id, version);
   if (!usbtype)
     return 0;
 
@@ -4843,25 +4880,25 @@ bool win_smart_interface::disable_system_auto_standby(bool disable)
 }
 
 
-} // namespace os_win32
+} // namespace
 
 /////////////////////////////////////////////////////////////////////////////
 
-// Initialize platform interface and register with smi()
-void smart_interface::init()
+/// Initialize and register platform interface
+smart_interface & smart_interface::init()
 {
   {
     // Remove "." from DLL search path if supported
     // to prevent DLL preloading attacks
-    auto SetDllDirectoryA_p = os_win32::get_proc_address<BOOL WINAPI (LPCSTR)>(
+    auto SetDllDirectoryA_p = get_proc_address<BOOL WINAPI (LPCSTR)>(
       GetModuleHandleA("kernel32.dll"), "SetDllDirectoryA" // >= Windows XP SP1
     );
     if (SetDllDirectoryA_p)
       SetDllDirectoryA_p("");
   }
 
-  static os_win32::win_smart_interface the_win_interface;
-  smart_interface::set(&the_win_interface);
+  static win_smart_interface the_win_interface;
+  return smart_interface::set(the_win_interface);
 }
 
 
@@ -4889,4 +4926,5 @@ std::string get_exe_dir()
 
 #endif
 
+SMARTMON_END_VERSION_NAMESPACE
 } // namespace smartmon

@@ -41,8 +41,8 @@
 
 #include <smartmon/utility.h>
 
-#include <smartmon/atacmds.h>
-#include <smartmon/dev_interface.h>
+#include <smartmon/atacmds.h> // 'enum { SEL_* }' only
+#include <smartmon/byteorder.h>
 #include <smartmon/sg_unaligned.h>
 #include <smartmon/version.h>
 
@@ -62,6 +62,7 @@
 #endif
 
 namespace smartmon {
+SMARTMON_BEGIN_VERSION_NAMESPACE
 
 // Default library hook
 
@@ -135,8 +136,11 @@ const char * packet_types[] = {
 
 // Make version information string
 // lines: 1: version only, 2: version+copyright, >=3: full information
-std::string format_version_info(const char * prog_name, int lines /* = 2 */)
+std::string format_version_info(const char * prog_name, const char * os_version, int lines /* = 2 */)
 {
+  if (!(os_version && *os_version))
+    os_version = SMARTMONTOOLS_BUILD_HOST;
+
   std::string info = strprintf(
     "%s " SMARTMONTOOLS_GIT_VER_DESC " "
 #ifdef SMARTMONTOOLS_GIT_REV_DATE
@@ -145,7 +149,7 @@ std::string format_version_info(const char * prog_name, int lines /* = 2 */)
       "(build date " __DATE__ ")" // not build from git repository or src tarball
 #endif
       " [%s] " BUILD_INFO "\n",
-    prog_name, smi()->get_os_version_str().c_str()
+    prog_name, os_version
   );
   if (lines <= 1)
     return info;
@@ -162,14 +166,14 @@ std::string format_version_info(const char * prog_name, int lines /* = 2 */)
     "version 2, or (at your option) any later version.\n"
     "See https://www.gnu.org for further details.\n"
     "\n"
-    "smartmontools release " SMARTMONTOOLS_GIT_VER_DESC
-#ifdef SMARTMONTOOLS_RELEASE_DATE
-      " dated " SMARTMONTOOLS_RELEASE_DATE " at " SMARTMONTOOLS_RELEASE_TIME
+    "smartmontools " SMARTMONTOOLS_PKG_VER
+#if !SMARTMONTOOLS_PKG_IS_RELEASE
+                                         " (pre-release)"
 #endif
-      "\n"
+                                                        "\n"
 #ifdef SMARTMONTOOLS_GIT_REV
-    "smartmontools git revision " SMARTMONTOOLS_GIT_REV
-      " dated " SMARTMONTOOLS_GIT_REV_DATE " at " SMARTMONTOOLS_GIT_REV_TIME "\n"
+    "smartmontools git revision " SMARTMONTOOLS_GIT_REV " " SMARTMONTOOLS_GIT_REV_DATE
+      " " SMARTMONTOOLS_GIT_REV_TIME " +0000\n"
 #else
     "smartmontools git revision is unknown\n"
 #endif
@@ -1002,4 +1006,5 @@ void check_config()
   check_endianness();
 }
 
+SMARTMON_END_VERSION_NAMESPACE
 } // namespace smartmon

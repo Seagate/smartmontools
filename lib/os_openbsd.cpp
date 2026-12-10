@@ -29,10 +29,11 @@
 #include "openbsd_nvme_ioctl.h"       // NVME_PASSTHROUGH_CMD, nvme_completion_is_error
 
 namespace smartmon {
+SMARTMON_BEGIN_VERSION_NAMESPACE
 
 /////////////////////////////////////////////////////////////////////////////
 
-namespace os_openbsd { // No need to publish anything, name provided for Doxygen
+namespace {
 
 static const char *net_dev_prefix = "/dev/";
 
@@ -90,7 +91,7 @@ private:
 openbsd_smart_device::~openbsd_smart_device()
 {
   if (m_fd >= 0)
-    os_openbsd::openbsd_smart_device::close();
+    openbsd_smart_device::close();
 }
 
 bool openbsd_smart_device::is_open() const
@@ -440,7 +441,7 @@ smart_device * openbsd_scsi_device::autodetect_open()
 
   // SAT or USB, skip MFI controllers because of bugs
   {
-    smart_device * newdev = smi()->autodetect_sat_device(this, req_buff, len);
+    smart_device * newdev = get_smart_interface().autodetect_sat_device(this, req_buff, len);
     if (newdev) {
       // NOTE: 'this' is now owned by '*newdev'
       return newdev;
@@ -725,15 +726,16 @@ std::string openbsd_smart_interface::get_valid_custom_dev_types_str()
   return "";
 }
 
-} // namespace os_openbsd
+} // namespace
 
 /////////////////////////////////////////////////////////////////////////////
-/// Initialize platform interface and register with smi()
+/// Initialize and register platform interface
 
-void smart_interface::init()
+smart_interface & smart_interface::init()
 {
-  static os_openbsd::openbsd_smart_interface the_interface;
-  smart_interface::set(&the_interface);
+  static openbsd_smart_interface the_interface;
+  return smart_interface::set(the_interface);
 }
 
+SMARTMON_END_VERSION_NAMESPACE
 } // namespace smartmon

@@ -58,7 +58,8 @@ static bool print_as_json_unimpl = false;
 
 static void printslogan()
 {
-  jout("%s\n", format_version_info("smartctl").c_str());
+  jout("%s\n", format_version_info("smartctl",
+    smart_interface::get().get_os_version_str()).c_str());
 }
 
 static void UsageSummary()
@@ -88,12 +89,7 @@ static void js_initialize(int argc, char **argv, bool verbose)
   if (ver[2] > 0)
     jref["version"][2] = ver[2];
   jref["version_info"] = SMARTMONTOOLS_GIT_VER_DESC;
-
-#ifdef SMARTMONTOOLS_RELEASE_DATE
-  jref["pre_release"] = false;
-#else
-  jref["pre_release"] = true;
-#endif
+  jref["pre_release"] = !SMARTMONTOOLS_PKG_IS_RELEASE;
 #ifdef SMARTMONTOOLS_GIT_PRE_REVS
   jref["pre_release_git_revisions"] = SMARTMONTOOLS_GIT_PRE_REVS;
 #endif
@@ -104,7 +100,7 @@ static void js_initialize(int argc, char **argv, bool verbose)
     { "time", SMARTMONTOOLS_GIT_REV_TIME }
   };
 #endif
-  jref["platform_info"] = smi()->get_os_version_str();
+  jref["platform_info"] = smart_interface::get().get_os_version_str();
 #ifdef BUILD_INFO
   jref["build_info"] = BUILD_INFO;
 #endif
@@ -222,7 +218,7 @@ static void Usage()
 "  -X, --abort\n"
 "        Abort any non-captive test on device\n\n"
 );
-  std::string examples = smi()->get_app_examples("smartctl");
+  std::string examples = smart_interface::get().get_app_examples("smartctl");
   if (!examples.empty())
     pout("%s\n", examples.c_str());
 }
@@ -238,7 +234,7 @@ static std::string getvalidarglist(int opt)
   case 'q':
     return "errorsonly, silent, noserial";
   case 'd':
-    return smi()->get_valid_dev_types_str() + ", auto, test";
+    return smart_interface::get().get_valid_dev_types_str() + ", auto, test";
   case 'T':
     return "normal, conservative, permissive, verypermissive";
   case 'b':
@@ -391,7 +387,8 @@ static int parse_options(int argc, char** argv, const char * & type,
     switch (optchar){
     case 'V':
       printing_is_off = false;
-      pout("%s", format_version_info("smartctl", 3 /*full*/).c_str());
+      pout("%s", format_version_info("smartctl",
+        smart_interface::get().get_os_version_str(), 3 /*full*/).c_str());
       return 0;
     case 'q':
       if (!strcmp(optarg,"errorsonly")) {
@@ -871,12 +868,13 @@ static int parse_options(int argc, char** argv, const char * & type,
                 " defined\n");
             }
             badarg = true;
+          } else {
+            ataopts.smart_selective_args.span[ataopts.smart_selective_args.num_spans].start = start;
+            ataopts.smart_selective_args.span[ataopts.smart_selective_args.num_spans].end   = stop;
+            ataopts.smart_selective_args.span[ataopts.smart_selective_args.num_spans].mode  = mode;
+            ataopts.smart_selective_args.num_spans++;
+            ataopts.smart_selftest_type = SELECTIVE_SELF_TEST;
           }
-          ataopts.smart_selective_args.span[ataopts.smart_selective_args.num_spans].start = start;
-          ataopts.smart_selective_args.span[ataopts.smart_selective_args.num_spans].end   = stop;
-          ataopts.smart_selective_args.span[ataopts.smart_selective_args.num_spans].mode  = mode;
-          ataopts.smart_selective_args.num_spans++;
-          ataopts.smart_selftest_type = SELECTIVE_SELF_TEST;
         }
       } else if (!strncmp(optarg, "scttempint", sizeof("scstempint")-1)) {
         snprintf(extraerror, sizeof(extraerror), "-t scttempint is no longer supported, use -l scttempint instead\n");
@@ -983,22 +981,19 @@ static int parse_options(int argc, char** argv, const char * & type,
           bool ata = false;
           bool persistent = false;
 
-          if (n2 > 0) {
-            int len2 = strlen(optarg + n2);
-            char * tmp = strstr(optarg+n2, ",p");
-            // handle ",p" in persistent options like: wcache-sct,[ata|on|off],p
-            if (tmp && (strlen(tmp) == 2)) {
+          char on_off[3+1]; int n4 = -1, n5 = -1;
+          if (   n2 > 0
+              && sscanf(optarg + n2, "%3[afnot]%n,p%n", on_off, &n4, &n5) == 1
+              && (n2 + n4 == len || n2 + n5 == len)                           ) {
+            on  = !strcmp(on_off, "on");
+            off = !strcmp(on_off, "off");
+            ata = !strcmp(on_off, "ata");
+            if (n5 > 0) {
               persistent = true;
-              len2 = strlen(optarg+n2) - 2;
-
               // the ,p option only works for set of SCT Feature Control command
-              if (strcmp(name, "wcache-sct") != 0 &&
-                  strcmp(name, "wcreorder") != 0)
+              if (!(!strcmp(name, "wcache-sct") || !strcmp(name, "wcreorder")))
                 badarg = true;
             }
-            on  = !strncmp(optarg+n2, "on", len2);
-            off = !strncmp(optarg+n2, "off", len2);
-            ata = !strncmp(optarg+n2, "ata", len2);
           }
           if (n3 != len)
             val = ~0U;
@@ -1568,21 +1563,21 @@ void scan_devices(const smart_devtype_list & types, bool with_open, char ** argv
 
   smart_device_list devlist;
   printing_is_off = dont_print;
-  bool ok = smi()->scan_smart_devices(devlist, types, pattern);
+  bool ok = smart_interface::get().scan_smart_devices(devlist, types, pattern);
   printing_is_off = false;
 
   if (!ok) {
-    pout("# scan_smart_devices: %s\n", smi()->get_errmsg());
+    pout("# scan_smart_devices: %s\n", smart_interface::get().get_errmsg());
     return;
   }
 
   for (unsigned i = 0; i < devlist.size(); i++) {
-    smart_device_auto_ptr dev( devlist.release(i) );
+    std::unique_ptr<smart_device> dev{ devlist.release(i) };
     json::ref jref = jglb["devices"][i];
 
     if (with_open) {
       printing_is_off = dont_print;
-      dev.replace ( dev->autodetect_open() );
+      smart_device::autodetect_open(dev);
       printing_is_off = false;
     }
 
@@ -1622,8 +1617,6 @@ static int main_worker(int argc, char **argv)
 
   // Initialize interface
   smart_interface::init();
-  if (!smi())
-    return 1;
 
   // Parse input arguments
   const char * type = 0;
@@ -1647,7 +1640,7 @@ static int main_worker(int argc, char **argv)
 
   const char * name = argv[argc-1];
 
-  smart_device_auto_ptr dev;
+  std::unique_ptr<smart_device> dev{};
   if (!strcmp(name,"-")) {
     // Parse "smartctl -r ataioctl,2 ..." output from stdin
     if (type || print_type_only) {
@@ -1655,14 +1648,14 @@ static int main_worker(int argc, char **argv)
       UsageSummary();
       return FAILCMD;
     }
-    dev = get_parsed_ata_device(smi(), name);
+    dev.reset(get_parsed_ata_device(&smart_interface::get(), name));
   }
   else
     // get device of appropriate type
-    dev = smi()->get_smart_device(name, type);
+    dev.reset(smart_interface::get().get_smart_device(name, type));
 
   if (!dev) {
-    jerr("%s: %s\n", name, smi()->get_errmsg());
+    jerr("%s: %s\n", name, smart_interface::get().get_errmsg());
     if (type)
       printvalidarglistmessage('d');
     else
@@ -1687,7 +1680,7 @@ static int main_worker(int argc, char **argv)
     smart_device::device_info oldinfo = dev->get_info();
 
     // Open with autodetect support, may return 'better' device
-    dev.replace( dev->autodetect_open() );
+    smart_device::autodetect_open(dev);
 
     // Report if type has changed
     if (   (ata_debugmode || scsi_debugmode || nvme_debugmode || print_type_only)

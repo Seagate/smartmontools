@@ -19,6 +19,7 @@
 #include <vector>
 
 namespace smartmon {
+SMARTMON_BEGIN_VERSION_NAMESPACE
 
 /////////////////////////////////////////////////////////////////////////////
 // Common functionality for all device types
@@ -226,11 +227,11 @@ public:
 
 protected:
   /// Get interface which produced this object.
-  smart_interface * smi()
-    { return m_intf; }
+  smart_interface & get_smart_interface()
+    { return *m_intf; }
   /// Get interface which produced this object (const).
-  const smart_interface * smi() const
-    { return m_intf; }
+  const smart_interface & get_smart_interface() const
+    { return *m_intf; }
 
 // Implementation
 private:
@@ -580,7 +581,30 @@ protected:
 /////////////////////////////////////////////////////////////////////////////
 // SCSI specific interface
 
-struct scsi_cmnd_io;
+enum {
+  DXFER_NONE = 0,
+  DXFER_FROM_DEVICE = 1,
+  DXFER_TO_DEVICE = 2
+};
+
+struct scsi_cmnd_io
+{
+  uint8_t * cmnd;     /* [in]: ptr to SCSI command block (cdb) */
+  size_t  cmnd_len;   /* [in]: number of bytes in SCSI command */
+  int dxfer_dir;      /* [in]: DXFER_NONE, DXFER_FROM_DEVICE, or
+                               DXFER_TO_DEVICE */
+  uint8_t * dxferp;   /* [in]: ptr to outgoing or incoming data buffer */
+  size_t dxfer_len;   /* [in]: bytes to be transferred to/from dxferp */
+  uint8_t * sensep;   /* [in]: ptr to sense buffer, filled when
+                               CHECK CONDITION status occurs */
+  size_t max_sense_len; /* [in]: max number of bytes to write to sensep */
+  unsigned timeout;   /* [in]: seconds, 0-> default timeout (60 seconds?) */
+  size_t resp_sense_len;  /* [out]: sense buffer length written */
+  uint8_t scsi_status;  /* [out]: 0->ok, 2->CHECK CONDITION, etc ... */
+  int resid;          /* [out]: Number of bytes requested to be transferred
+                                less actual number transferred (0 if not
+                                supported) */
+};
 
 enum scsi_cmd_support
 {
@@ -602,13 +626,15 @@ public:
   bool scsi_pass_through_and_check(scsi_cmnd_io * iop,
                                    const char * msg = "");
 
-  /// Always try READ CAPACITY(10) (rcap10) first but once we know
-  /// rcap16 is needed, use it instead.
-  void set_rcap16_first()
-    { rcap16_first = true; }
+  // Preserve result of READ CAPACITY(10/16) support check
+  // or preset READ CAPACITY(10) for CD/DVD drives.
+  enum rcap_mode { try_rcap16, use_rcap10, use_rcap16 };
 
-  bool use_rcap16() const
-    { return rcap16_first; }
+  void set_rcap_mode(rcap_mode mode)
+    { m_rcap_mode = mode; }
+
+  rcap_mode get_rcap_mode() const
+    { return m_rcap_mode; }
 
   void set_spc4_or_higher() { spc4_or_above = true; }
 
@@ -630,7 +656,6 @@ protected:
   /// Default constructor, registers device as SCSI.
   scsi_device()
     : smart_device(never_called),
-      rcap16_first(false),
       spc4_or_above(false),
       rsoc_queried(false),
       rsoc_sup(SC_SUPPORT_UNKNOWN),
@@ -642,7 +667,7 @@ protected:
     { hide_scsi(false); }
 
 private:
-  bool rcap16_first;
+  rcap_mode m_rcap_mode = try_rcap16;
   bool spc4_or_above;
 
   bool rsoc_queried;
@@ -744,96 +769,6 @@ private:
 
 
 /////////////////////////////////////////////////////////////////////////////
-/// Smart pointer class for device pointers
-
-template <class Dev>
-class any_device_auto_ptr
-{
-public:
-  typedef Dev device_type;
-
-  /// Construct from optional pointer to device
-  /// and optional pointer to base device.
-  explicit any_device_auto_ptr(device_type * dev = 0,
-                               smart_device * base_dev = 0)
-    : m_dev(dev), m_base_dev(base_dev) { }
-
-  /// Destructor deletes device object.
-  ~any_device_auto_ptr()
-    { reset(); }
-
-  /// Assign a new pointer.
-  /// Throws if a pointer is already assigned.
-  void operator=(device_type * dev)
-    {
-      if (m_dev)
-        fail();
-      m_dev = dev;
-    }
-
-  /// Delete device object and clear the pointer.
-  void reset()
-    {
-      if (m_dev) {
-        if (m_base_dev && m_dev->owns(m_base_dev))
-          m_dev->release(m_base_dev);
-        delete m_dev;
-        m_dev = 0;
-      }
-    }
-
-  /// Return the pointer and release ownership.
-  device_type * release()
-    {
-      device_type * dev = m_dev;
-      m_dev = 0;
-      return dev;
-    }
-
-  /// Replace the pointer.
-  /// Used to call dev->autodetect_open().
-  void replace(device_type * dev)
-    { m_dev = dev; }
-
-  /// Return the pointer.
-  device_type * get() const
-    { return m_dev; }
-
-  /// Pointer dereferencing.
-  device_type & operator*() const
-    { return *m_dev; }
-
-  /// Pointer dereferencing.
-  device_type * operator->() const
-    { return m_dev; }
-
-  /// For (ptr != 0) check.
-  operator bool() const
-    { return !!m_dev; }
-
-  /// For (ptr == 0) check.
-  bool operator !() const
-    { return !m_dev; }
-
-private:
-  device_type * m_dev;
-  smart_device * m_base_dev;
-
-  void fail() const
-    { throw std::logic_error("any_device_auto_ptr: wrong usage"); }
-
-  // Prevent copy/assignment
-  any_device_auto_ptr(const any_device_auto_ptr<Dev> &);
-  void operator=(const any_device_auto_ptr<Dev> &);
-};
-
-typedef any_device_auto_ptr<smart_device> smart_device_auto_ptr;
-typedef any_device_auto_ptr<ata_device>   ata_device_auto_ptr;
-typedef any_device_auto_ptr<scsi_device>  scsi_device_auto_ptr;
-typedef any_device_auto_ptr<nvme_device>  nvme_device_auto_ptr;
-
-
-/////////////////////////////////////////////////////////////////////////////
 // smart_device_list
 
 /// List of devices for DEVICESCAN
@@ -866,7 +801,7 @@ public:
   void push_back(smart_device * dev)
     { m_list.push_back(dev); }
 
-  void push_back(smart_device_auto_ptr & dev)
+  void push_back(std::unique_ptr<smart_device> & dev)
     {
       m_list.push_back(dev.get());
       dev.release();
@@ -917,9 +852,13 @@ typedef std::vector<std::string> smart_devtype_list;
 class smart_interface
 {
 public:
-  /// Initialize platform interface and register with smi().
+  /// Initialize and register platform interface
   /// Must be implemented by platform module and register interface with set()
-  static void init();
+  static smart_interface & init();
+
+  /// Global access to the (usually singleton) smart_interface
+  static smart_interface & get()
+    { return *s_instance; }
 
   smart_interface()
     { }
@@ -1108,14 +1047,13 @@ public:
 
 protected:
   /// Set interface to use, must be called from init().
-  static void set(smart_interface * intf)
-    { s_instance = intf; }
+  static smart_interface & set(smart_interface & intf)
+    { s_instance = &intf; return intf; }
 
 // Implementation
 private:
   smart_device::error_info m_err;
 
-  friend smart_interface * smi(); // below
   static smart_interface * s_instance; ///< Pointer to the interface object.
 
   // Prevent copy/assignment
@@ -1125,14 +1063,8 @@ private:
 
 
 /////////////////////////////////////////////////////////////////////////////
-// smi()
 
-/// Global access to the (usually singleton) smart_interface
-inline smart_interface * smi()
-  { return smart_interface::s_instance; }
-
-/////////////////////////////////////////////////////////////////////////////
-
+SMARTMON_END_VERSION_NAMESPACE
 } // namespace smartmon
 
 #endif // SMARTMON_DEV_INTERFACE_H

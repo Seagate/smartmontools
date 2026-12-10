@@ -43,8 +43,9 @@ void print_smartctl_examples();
 /////////////////////////////////////////////////////////////////////////////
 
 namespace smartmon {
+SMARTMON_BEGIN_VERSION_NAMESPACE
 
-namespace os { // No need to publish anything, name provided for Doxygen
+namespace {
 
 /////////////////////////////////////////////////////////////////////////////
 /// Implement shared open/close routines with old functions.
@@ -205,7 +206,7 @@ smart_device * legacy_scsi_device::autodetect_open()
 
   // SAT or USB ?
   {
-    smart_device * newdev = smi()->autodetect_sat_device(this, req_buff, len);
+    smart_device * newdev = get_smart_interface().autodetect_sat_device(this, req_buff, len);
     if (newdev)
       // NOTE: 'this' is now owned by '*newdev'
       return newdev;
@@ -327,16 +328,17 @@ bool legacy_smart_interface::scan_smart_devices(smart_device_list & devlist,
   return true;
 }
 
-} // namespace os
+} // namespace
 
 
 /////////////////////////////////////////////////////////////////////////////
-/// Initialize platform interface and register with smi()
+/// Initialize and register platform interface
 
-void smart_interface::init()
+smart_interface & smart_interface::init()
 {
-  static os::legacy_smart_interface the_interface;
-  smart_interface::set(&the_interface);
+  static legacy_smart_interface the_interface;
+  return smart_interface::set(the_interface);
 }
 
+SMARTMON_END_VERSION_NAMESPACE
 } // namespace smartmon

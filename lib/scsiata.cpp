@@ -57,6 +57,7 @@
 #include <smartmon/sg_unaligned.h>
 
 namespace smartmon {
+SMARTMON_BEGIN_VERSION_NAMESPACE
 
 /* This is a slightly stretched SCSI sense "descriptor" format header.
    The addition is to allow the 0x70 and 0x71 response codes. The idea
@@ -93,7 +94,7 @@ static int sg_scsi_normalize_sense(const unsigned char * sensep, int sb_len,
 #define ATA_RETURN_DESCRIPTOR 9
 
 
-namespace sat { // no need to publish anything, name provided for Doxygen
+namespace {
 
 /// SAT support.
 /// Implements ATA by tunnelling through SCSI.
@@ -321,9 +322,15 @@ bool sat_device::ata_pass_through(const ata_cmd_in & in, ata_cmd_out & out)
 
     // The ASM1352R uses reserved values for 'protocol' field to select drive
     if (m_variant == sat_asm1352r) {
-      if (in.direction == ata_cmd_in::no_data)
-        return set_err(ENOSYS, "NO DATA ATA commands not implemented [ASM1352R]");
-      protocol = (m_port == 0 ? 0xd : 0xe);
+      if (in.direction == ata_cmd_in::no_data) {
+        // Allow standard SAT non-data (protocol 3) for CHECK POWER MODE
+        // Tested with TerraMaster D2-320, ASM1352R FW 161028_B5_1C_E3 (0x174c:0x1356/0x0100)
+        if (in.in_regs.command != ATA_CHECK_POWER_MODE)
+          return set_err(ENOSYS, "NO DATA ATA commands not implemented [ASM1352R]");
+      }
+      else {
+        protocol = (m_port == 0 ? 0xd : 0xe);
+      }
     }
 
     // Check condition if any output register needed
@@ -565,7 +572,7 @@ smart_device * sat_device::autodetect_open()
   return this;
 }
 
-} // namespace sat
+} // namespace
 
 /////////////////////////////////////////////////////////////////////////////
 
@@ -627,7 +634,7 @@ static int sg_scsi_normalize_sense(const unsigned char * sensep, int sb_len,
 
 /////////////////////////////////////////////////////////////////////////////
 
-namespace sat {
+namespace {
 
 /// Cypress USB Bridge support.
 
@@ -1410,9 +1417,7 @@ bool usbsunplus_device::ata_pass_through(const ata_cmd_in & in, ata_cmd_out & ou
 }
 
 
-} // namespace sat
-
-using namespace sat;
+} // namespace
 
 
 /////////////////////////////////////////////////////////////////////////////
@@ -1425,7 +1430,7 @@ ata_device * smart_interface::get_sat_device(const char * type, scsi_device * sc
     throw std::logic_error("smart_interface: get_sat_device() called with scsidev=0");
 
   // Take temporary ownership of 'scsidev' to delete it on error
-  scsi_device_auto_ptr scsidev_holder(scsidev);
+  std::unique_ptr<scsi_device> scsidev_holder{ scsidev };
   ata_device * satdev = nullptr;
 
   if (str_starts_with(type, "sat")) {
@@ -1508,11 +1513,20 @@ ata_device * smart_interface::autodetect_sat_device(scsi_device * scsidev,
 
   // SAT ?
   if (inqdata && inqsize >= 36 && !memcmp(inqdata + 8, "ATA     ", 8)) {
-    // TODO: Linux-specific? No, all SAT standards say the 'T10 Vendor
-    // Identification' field shall be 'ATA     '.
-    ata_device_auto_ptr atadev( new sat_device(this, scsidev, "") , scsidev);
-    if (has_sat_pass_through(atadev.get()))
-      return atadev.release(); // Detected SAT
+    std::unique_ptr<ata_device> satdev{ new sat_device(this, scsidev, "") };
+    // 'scsidev' is now owned by 'atadev'
+    bool sat;
+    try {
+      sat = has_sat_pass_through(satdev.get());
+    }
+    catch (...) {
+      satdev->release(scsidev);
+      throw;
+    }
+    if (sat)
+      return satdev.release(); // Detected SAT
+    // Keep 'scsidev'
+    satdev->release(scsidev);
   }
 
   return 0;
@@ -1564,4 +1578,5 @@ const char * smart_interface::get_usb_dev_type_by_id(int vendor_id, int product_
   return type.c_str();
 }
 
+SMARTMON_END_VERSION_NAMESPACE
 } // namespace smartmon

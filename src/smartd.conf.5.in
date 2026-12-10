@@ -477,6 +477,18 @@ megaraid_disk_XXX with XXX in the range from 000 to 127 inclusive.
 Please see the \fBsmartctl\fP(8) man page for further details.
 .Sp
 .\" %ENDIF OS FreeBSD Linux
+.\" %IF OS Linux
+.I mpi3mr,N
+- [NEW EXPERIMENTAL SMARTD 8.0 FEATURE]
+\- [Linux only] the device consists of one or more SCSI/SAS, SATA or NVMe disks
+connected to a Broadcom MPI3 RAID controller (for example Dell PERC H965i or
+MegaRAID 96xx).
+The non-negative integer N denotes which disk on the controller is monitored.
+In log files and email messages this disk will be identified as
+mpi3mr_disk_XX.
+Please see the \fBsmartctl\fP(8) man page for further details.
+.Sp
+.\" %ENDIF OS Linux
 .\" %IF OS Linux Windows Cygwin
 .I aacraid,H,L,ID
 \- [Linux, Windows and Cygwin only] the device consists of one or more
@@ -988,6 +1000,10 @@ To run the next test spans on Monday\(enFriday between 12\(en13 am, run smartd
 with this directive:
 .br
 \fB \-s n/../../[1\-5]/12\fP
+.Sp
+If a configuration entry has more than one \*(Aq\-s\*(Aq Directive, including
+a default set by a \fBDEFAULT\fP entry, only the last one is used and a
+message is logged to SYSLOG for each ignored one.
 .Sp
 Scheduled tests are run immediately following the regularly-scheduled
 device polling, if the current local date, time, and test type, match
