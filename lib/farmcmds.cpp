@@ -21,6 +21,8 @@
 
 #include <errno.h>
 
+#include <cstddef>
+
 namespace smartmon {
 SMARTMON_BEGIN_VERSION_NAMESPACE
 
@@ -149,6 +151,92 @@ bool ataReadFarmLog(ata_device* device, ataFarmLog& farmLog, unsigned nsectors) 
 bool scsiIsSeagate(char* scsi_vendor) {
   return (0 == memcmp(scsi_vendor, "SEAGATE", strlen("SEAGATE")));
 }
+/*
+ *  Resolves the destination member (byte offset and size) inside scsiFarmLog
+ *  for a given FARM parameter code
+ *
+ *  @param  code:  FARM parameter code from the parameter header (uint16_t)
+ *  @param  offset: Output, byte offset of the destination member relative to scsiFarmLog (size_t&)
+ *  @param  capacity: Output, size of the destination member including the 4-byte parameter header (size_t&)
+ *  @return True if the parameter code is stored in this build, false otherwise (bool)
+ */
+static bool farmParameterLayout(uint16_t code, size_t &offset, size_t &capacity) {
+  switch (code) {
+  case 0x00:
+    offset = offsetof(scsiFarmLog, header);
+    capacity = sizeof(scsiFarmHeader);
+    return true;
+  case 0x01:
+    offset = offsetof(scsiFarmLog, driveInformation);
+    capacity = sizeof(scsiFarmDriveInformation);
+    return true;
+  case 0x02:
+    offset = offsetof(scsiFarmLog, workload);
+    capacity = sizeof(scsiFarmWorkloadStatistics);
+    return true;
+  case 0x03:
+    offset = offsetof(scsiFarmLog, error);
+    capacity = sizeof(scsiFarmErrorStatistics);
+    return true;
+  case 0x04:
+    offset = offsetof(scsiFarmLog, environment);
+    capacity = sizeof(scsiFarmEnvironmentStatistics);
+    return true;
+  case 0x05:
+    offset = offsetof(scsiFarmLog, reliability);
+    capacity = sizeof(scsiFarmReliabilityStatistics);
+    return true;
+  case 0x06:
+    offset = offsetof(scsiFarmLog, driveInformation2);
+    capacity = sizeof(scsiFarmDriveInformation2);
+    return true;
+  case 0x07:
+    offset = offsetof(scsiFarmLog, environment2);
+    capacity = sizeof(scsiFarmEnvironmentStatistics2);
+    return true;
+  default:
+    break;
+  }
+  // "By Head" parameters 0x10-0x29, 0x30-0x35, 0x40-0x4E: 47 contiguous
+  // identical scsiFarmByHead members (47 slots)
+  {
+    size_t byHeadIndex;
+    if (code >= 0x10 && code <= 0x29)
+    {
+      byHeadIndex = code - 0x10;
+    }
+    else if (code >= 0x30 && code <= 0x35)
+    {
+      byHeadIndex = (0x2A - 0x10) + (code - 0x30);
+    }
+    else if (code >= 0x40 && code <= 0x4E)
+    {
+      byHeadIndex = (0x2A - 0x10) + (0x36 - 0x30) + (code - 0x40);
+    }
+    else
+    {
+      // Actuator parameters 0x50-0x52, 0x60-0x62, 0x70-0x72, 0x80-0x82
+      if (code >= 0x50 && code <= 0x82) {
+        const size_t group = (code - 0x50) / 0x10; // 0x5x..0x8x -> 0..3
+        const size_t field = code % 0x10;          // 0=ByActuator, 1=FLED, 2=Reallocation
+        if (field <= 2) {
+          static const size_t actuatorOffsets[4][3] = {{offsetof(scsiFarmLog, actuator0), offsetof(scsiFarmLog, actuatorFLED0), offsetof(scsiFarmLog, actuatorReallocation0)},
+                                                        {offsetof(scsiFarmLog, actuator1), offsetof(scsiFarmLog, actuatorFLED1), offsetof(scsiFarmLog, actuatorReallocation1)},
+                                                        {offsetof(scsiFarmLog, actuator2), offsetof(scsiFarmLog, actuatorFLED2), offsetof(scsiFarmLog, actuatorReallocation2)},
+                                                        {offsetof(scsiFarmLog, actuator3), offsetof(scsiFarmLog, actuatorFLED3), offsetof(scsiFarmLog, actuatorReallocation3)}};
+          static const size_t actuatorSizes[3] = {sizeof(scsiFarmByActuator), sizeof(scsiFarmByActuatorFLED), sizeof(scsiFarmByActuatorReallocation)};
+          offset = actuatorOffsets[group][field];
+          capacity = actuatorSizes[field];
+          return true;
+        }
+      }
+      return false;
+    }
+    offset = offsetof(scsiFarmLog, reserved) + byHeadIndex * sizeof(scsiFarmByHead);
+    capacity = sizeof(scsiFarmByHead);
+    return true;
+  }
+}
 
 /*
  *  Reads vendor-specific FARM log (SCSI log page 0x3D, sub-page 0x3) data from Seagate
@@ -161,147 +249,86 @@ bool scsiIsSeagate(char* scsi_vendor) {
  */
 bool scsiReadFarmLog(scsi_device* device, scsiFarmLog& farmLog) {
   const uint32_t LOG_RESP_LONG_LEN = ((62 * 256) + 252);
-  const uint32_t GBUF_SIZE = 65532;
-  uint8_t gBuf[GBUF_SIZE];
   const size_t FARM_ATTRIBUTE_SIZE = 8;
-  farmLog = { };
+  uint8_t gBuf[LOG_RESP_LONG_LEN] = {};
+  farmLog = {};
   if (0 != scsiLogSense(device, SEAGATE_FARM_LPAGE, SEAGATE_FARM_CURRENT_L_SPAGE, gBuf, LOG_RESP_LONG_LEN, 0))
     return false;
-  bool isParameterHeader = true;
   // Log page header
   farmLog.pageHeader.pageCode = gBuf[0];
   farmLog.pageHeader.subpageCode = gBuf[1];
   farmLog.pageHeader.pageLength = gBuf[2] << 8 | gBuf[3];
+  // Clamp the reported pageLength to the buffer so the walk can never
+  // read past gBuf
+  unsigned pageLength = farmLog.pageHeader.pageLength;
+  if (pageLength > LOG_RESP_LONG_LEN - sizeof(scsiFarmPageHeader))
+    pageLength = LOG_RESP_LONG_LEN - (unsigned)sizeof(scsiFarmPageHeader);
+  const unsigned pageEnd = (unsigned)sizeof(scsiFarmPageHeader) + pageLength;
   // Get rest of log
-  // Holds data for each SCSI parameter
-  uint64_t currentParameter[sizeof(gBuf) / FARM_ATTRIBUTE_SIZE] = { };
-  // Track index of current metric within each parameter
-  unsigned currentMetricIndex = 0;
-  // Track offset (in struct) of current SCSI parameter
-  unsigned currentParameterOffset = 0;
-  // Track offset in struct
-  scsiFarmParameterHeader currentParameterHeader;
-  for (unsigned pageOffset = sizeof(scsiFarmPageHeader);
-       pageOffset < (farmLog.pageHeader.pageLength + sizeof(scsiFarmPageHeader));
-       pageOffset += FARM_ATTRIBUTE_SIZE) {
-    // First get parameter header
-    if (isParameterHeader) {
-      // Clear old header
-      currentParameterHeader = scsiFarmParameterHeader();
-      // Set parameter values
-      currentParameterHeader.parameterCode = (gBuf[pageOffset] << 8) | gBuf[pageOffset + 1];
-      currentParameterHeader.parameterControl = gBuf[pageOffset + 2];
-      currentParameterHeader.parameterLength = gBuf[pageOffset + 3];
-      // Add offset to struct based on current parameter code
-      currentParameterOffset = sizeof(scsiFarmPageHeader);
-      if (currentParameterHeader.parameterCode >= 0x1) {
-        currentParameterOffset += sizeof(scsiFarmHeader);
-      }
-      if (currentParameterHeader.parameterCode >= 0x2) {
-        currentParameterOffset += sizeof(scsiFarmDriveInformation);
-      }
-      if (currentParameterHeader.parameterCode >= 0x3) {
-        currentParameterOffset += sizeof(scsiFarmWorkloadStatistics);
-      }
-      if (currentParameterHeader.parameterCode >= 0x4) {
-        currentParameterOffset += sizeof(scsiFarmErrorStatistics);
-      }
-      if (currentParameterHeader.parameterCode >= 0x5) {
-        currentParameterOffset += sizeof(scsiFarmEnvironmentStatistics);
-      }
-      if (currentParameterHeader.parameterCode >= 0x6) {
-        currentParameterOffset += sizeof(scsiFarmReliabilityStatistics);
-      }
-      if (currentParameterHeader.parameterCode >= 0x7) {
-        currentParameterOffset += sizeof(scsiFarmDriveInformation2);
-      }
-      if (currentParameterHeader.parameterCode >= 0x8) {
-        currentParameterOffset += sizeof(scsiFarmEnvironmentStatistics2);
-      }
-      // Skip "By Head" sections that are not present
-      if (currentParameterHeader.parameterCode >= 0x11 && currentParameterHeader.parameterCode <= 0x29) {
-        currentParameterOffset += sizeof(scsiFarmByHead) * (currentParameterHeader.parameterCode - 0x10);
-      } else if (currentParameterHeader.parameterCode >= 0x30 && currentParameterHeader.parameterCode <= 0x35) {
-        currentParameterOffset += sizeof(scsiFarmByHead) * ((0x2A - 0x10) + (currentParameterHeader.parameterCode - 0x30));
-      } else if (currentParameterHeader.parameterCode >= 0x40 && currentParameterHeader.parameterCode <= 0x4E) {
-        currentParameterOffset += sizeof(scsiFarmByHead) * ((0x2A - 0x10) + (0x36 - 0x30) + (currentParameterHeader.parameterCode - 0x40));
-      } else if (currentParameterHeader.parameterCode >= 0x50) {
-        currentParameterOffset += sizeof(scsiFarmByHead) * ((0x2A - 0x10) + (0x36 - 0x30) + (0x4F - 0x40));
-      }
-      if (currentParameterHeader.parameterCode >= 0x51) {
-        currentParameterOffset += sizeof(scsiFarmByActuator);
-      }
-      if (currentParameterHeader.parameterCode >= 0x52) {
-        currentParameterOffset += sizeof(scsiFarmByActuatorFLED);
-      }
-      if (currentParameterHeader.parameterCode >= 0x53) {
-        currentParameterOffset += sizeof(scsiFarmByActuatorReallocation);
-      }
-      if (currentParameterHeader.parameterCode >= 0x61) {
-        currentParameterOffset += sizeof(scsiFarmByActuator);
-      }
-      if (currentParameterHeader.parameterCode >= 0x62) {
-        currentParameterOffset += sizeof(scsiFarmByActuatorFLED);
-      }
-      if (currentParameterHeader.parameterCode >= 0x63) {
-        currentParameterOffset += sizeof(scsiFarmByActuatorReallocation);
-      }
-      if (currentParameterHeader.parameterCode >= 0x71) {
-        currentParameterOffset += sizeof(scsiFarmByActuator);
-      }
-      if (currentParameterHeader.parameterCode >= 0x72) {
-        currentParameterOffset += sizeof(scsiFarmByActuatorFLED);
-      }
-      if (currentParameterHeader.parameterCode >= 0x73) {
-        currentParameterOffset += sizeof(scsiFarmByActuatorReallocation);
-      }
-      if (currentParameterHeader.parameterCode >= 0x81) {
-        currentParameterOffset += sizeof(scsiFarmByActuator);
-      }
-      if (currentParameterHeader.parameterCode >= 0x82) {
-        currentParameterOffset += sizeof(scsiFarmByActuatorFLED);
-      }
-      if (currentParameterHeader.parameterCode >= 0x83) {
-        currentParameterOffset += sizeof(scsiFarmByActuatorReallocation);
-      }
+  // Direct walk: each step is one complete parameter (4-byte header +
+  // parameterLength payload); parameters are written as they are processed,
+  // so the last parameter needs no special flush
+  bool firstParameter = true;
+  for (unsigned cursor = sizeof(scsiFarmPageHeader); cursor < pageEnd;) {
+    // Parameter header must fit entirely within the page
+    if (pageEnd - cursor < sizeof(scsiFarmParameterHeader))
+      break;
+    // Set parameter header values
+    scsiFarmParameterHeader currentParameterHeader = scsiFarmParameterHeader();
+    currentParameterHeader.parameterCode = (gBuf[cursor] << 8) | gBuf[cursor + 1];
+    currentParameterHeader.parameterControl = gBuf[cursor + 2];
+    currentParameterHeader.parameterLength = gBuf[cursor + 3];
+    const unsigned payloadOffset = cursor + sizeof(scsiFarmParameterHeader);
+    unsigned payloadLength = currentParameterHeader.parameterLength;
+    // Payload must fit entirely within the page; clamp if it does not
+    if (payloadLength > pageEnd - payloadOffset)
+      payloadLength = pageEnd - payloadOffset;
+    // Resolve the destination member in the struct for this parameter code;
+    // unknown codes are walked over without being stored
+    size_t currentParameterOffset = 0;
+    size_t currentParameterCapacity = 0;
+    if (farmParameterLayout(currentParameterHeader.parameterCode, currentParameterOffset, currentParameterCapacity)) {
+      // Copy no more than the destination member can hold: newer drives
+      // report longer parameters than this build's structures store; the
+      // walk below still advances by the full wire length
+      unsigned copyLength = (unsigned)(currentParameterCapacity - sizeof(scsiFarmParameterHeader));
+      if (payloadLength < copyLength)
+        copyLength = payloadLength;
+      // Metrics are 8-byte units; drop a trailing partial metric if any
+      copyLength -= copyLength % FARM_ATTRIBUTE_SIZE;
+      char *destination = reinterpret_cast<char *>(&farmLog) + currentParameterOffset;
       // Copy parameter header to struct
-      memcpy(reinterpret_cast<char*>(&farmLog) + currentParameterOffset,
-             &currentParameterHeader,
-             sizeof(scsiFarmParameterHeader));
-      // Fix offset
-      pageOffset += sizeof(scsiFarmParameterHeader);
-      // No longer setting header
-      isParameterHeader = false;
-      currentMetricIndex = 0;
-    }
-    uint64_t currentMetric = 0;
-    // Read each attribute from the buffer, one byte at a time (combine 8 bytes, big endian)
-    for (unsigned byteOffset = 0; byteOffset < FARM_ATTRIBUTE_SIZE; byteOffset++) {
-      currentMetric |= (uint64_t)(gBuf[pageOffset + byteOffset]) << ((7 - byteOffset) * 8);
-    }
-    // Check the status bit and strip it off if necessary
-    if (currentMetric >> 56 == 0xC0) {
-      currentMetric &= 0x00FFFFFFFFFFFFFFULL;
-      // Parameter 0 is the log header, so check the log signature to verify this is a FARM log
-      if (pageOffset == sizeof(scsiFarmPageHeader)) {
-        if (currentMetric != 0x00004641524D4552)
-          return device->set_err(EIO, "FARM log header is invalid (log signature=0x%" PRIx64 ")", currentMetric);
+      memcpy(destination,
+              &currentParameterHeader,
+              sizeof(scsiFarmParameterHeader));
+      // Copy the metrics to struct (skip parameter header which has already been assigned)
+      for (unsigned i = 0; i < copyLength / FARM_ATTRIBUTE_SIZE; i++) {
+        uint64_t currentMetric = 0;
+        // Read each attribute from the buffer, one byte at a time (combine 8 bytes, big endian)
+        for (unsigned byteOffset = 0; byteOffset < FARM_ATTRIBUTE_SIZE; byteOffset++) {
+          currentMetric |= (uint64_t)(gBuf[payloadOffset + i * FARM_ATTRIBUTE_SIZE + byteOffset]) << ((7 - byteOffset) * 8);
+        }
+        // Check the status bit and strip it off if necessary
+        if (currentMetric >> 56 == 0xC0) {
+          currentMetric &= 0x00FFFFFFFFFFFFFFULL;
+        }
+        else {
+          currentMetric = 0;
+        }
+        // First parameter, first metric is the log signature: check it to
+        // verify this is a FARM log
+        if (firstParameter && i == 0) {
+          if (currentMetric != 0x00004641524D4552)
+            return device->set_err(EIO, "FARM log header is invalid (log signature=0x%" PRIx64 ")", currentMetric);
+        }
+        memcpy(destination + sizeof(scsiFarmParameterHeader) + i * FARM_ATTRIBUTE_SIZE,
+                &currentMetric,
+                sizeof(currentMetric));
       }
-      // If a parameter header is reached, set the values
-    } else if (currentParameterHeader.parameterLength <= currentMetricIndex * FARM_ATTRIBUTE_SIZE) {
-      // Apply header for NEXT parameter
-      isParameterHeader = true;
-      pageOffset -= FARM_ATTRIBUTE_SIZE;
-      // Copy data for CURRENT parameter to struct (skip parameter header which has already been assigned)
-      memcpy(reinterpret_cast<char*>(&farmLog) + currentParameterOffset + sizeof(scsiFarmParameterHeader),
-             currentParameter,
-             currentParameterHeader.parameterLength);
-      continue;
-    } else {
-      currentMetric = 0;
     }
-    currentParameter[currentMetricIndex] = currentMetric;
-    currentMetricIndex++;
+    // Advance by the wire length (unknown parameters are skipped this way)
+    cursor = payloadOffset + currentParameterHeader.parameterLength;
+    firstParameter = false;
   }
   return true;
 }
