@@ -20,8 +20,7 @@
 #include <smartmon/scsicmds.h>
 
 #include <errno.h>
-
-#include <cstddef>
+#include <stddef.h>
 
 namespace smartmon {
 SMARTMON_BEGIN_VERSION_NAMESPACE
